@@ -33,15 +33,41 @@ jobs:
           assert all(len(line.split(",")) == 2 for line in lines)
           print(f"Validated {len(lines)} rules")
           PY
-      - name: Commit only when changed
+      - name: Record successful synchronization
         run: |
-          if [[ -n "$(git status --porcelain -- rules/top500-direct.list)" ]]; then
+          python - <<'PY'
+          import hashlib
+          import json
+          from datetime import datetime, timedelta, timezone
+          from pathlib import Path
+
+          rules = Path("rules/top500-direct.list")
+          status = Path("sync-status.json")
+          data = rules.read_bytes()
+          digest = hashlib.sha256(data).hexdigest()
+          now = datetime.now(timezone.utc)
+          previous = json.loads(status.read_text()) if status.exists() else {}
+          if (
+              previous.get("sha256") != digest
+              or now - datetime.fromisoformat(previous["last_confirmed_at"]) >= timedelta(days=30)
+          ):
+              record = {
+                  "last_confirmed_at": now.isoformat(timespec="seconds"),
+                  "rule_count": sum(1 for line in data.decode("utf-8").splitlines() if line and not line.startswith("#")),
+                  "sha256": digest,
+                  "status": "success",
+              }
+              status.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+          PY
+      - name: Commit rules or periodic sync status
+        run: |
+          if [[ -n "$(git status --porcelain -- rules/top500-direct.list sync-status.json)" ]]; then
             git config user.name 'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-            git add rules/top500-direct.list
-            git commit -m 'chore: refresh Top500 direct whitelist'
+            git add rules/top500-direct.list sync-status.json
+            git commit -m 'chore: refresh Top500 rules or sync status'
             git pull --rebase
             git push
           else
-            echo 'Rules unchanged.'
+            echo 'Rules and sync status unchanged.'
           fi
